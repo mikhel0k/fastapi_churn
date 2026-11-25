@@ -1,0 +1,5 @@
+.venv/
+.idea/
+__pycache__/
+*.pyc
+week1/output/
