@@ -1,9 +1,9 @@
 from fastapi import FastAPI
 
 from schemas import DatasetRowChurn, FeatureVectorChurn
-from parse_csv import ChurnReader
+from churn_worker import ChurnWorker
 
-churn_reader = ChurnReader()
+churn_worker = ChurnWorker()
 
 app = FastAPI()
 
@@ -23,9 +23,14 @@ async def predict(churn: int, data: FeatureVectorChurn):
 
 @app.get("/dataset/preview/{n}")
 async def preview(n: int = 10):
-    return churn_reader.preview(n)
+    return churn_worker.preview(n)
 
 
 @app.get("/dataset/info")
 async def info():
-    return churn_reader.info()
+    return churn_worker.info()
+
+
+@app.get("/dataset/split-info")
+async def churn():
+    return churn_worker.split_info()
