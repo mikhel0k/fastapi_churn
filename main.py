@@ -38,4 +38,9 @@ async def churn():
 
 @app.post("/model/train")
 async def train_churn_model(data_path: str = None):
-    return churn_worker.train_churn_model(data_path)
+    churn_worker.train_churn_model(data_path)
+    return churn_worker.get_metrics()
+
+@app.get("/model/status")
+async def status():
+    return churn_worker.model_status()

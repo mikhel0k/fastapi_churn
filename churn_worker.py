@@ -1,3 +1,7 @@
+from datetime import datetime, timezone
+from sys import path
+
+import joblib
 import pandas as pd
 from fastapi import HTTPException, status
 from sklearn.impute import SimpleImputer
@@ -11,7 +15,10 @@ from schemas import DatasetRowChurn
 
 class ChurnWorker:
     def __init__(self, data_path: str = "data/churn_dataset.csv"):
-        self.model = LogisticRegression()
+        try:
+            self.load_churn_model()
+        except FileNotFoundError:
+            self.model = LogisticRegression()
         self.data = pd.read_csv(data_path)
         self.X_train = None
         self.X_test = None
@@ -101,8 +108,35 @@ class ChurnWorker:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             self.split_info(data)
         self.model.fit(self.X_train, self.Y_train)
+        self.save_churn_model()
+        return self.model
+
+    def get_metrics(self):
         y_pred = self.model.predict(self.X_test)
         return {
             "accuracy": accuracy_score(self.Y_test, y_pred),
             "f1": f1_score(self.Y_test, y_pred, average="macro", pos_label=1),
         }
+
+    def save_churn_model(self):
+        model_data = {
+            "model": self.model,
+            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "metrics": self.get_metrics(),
+        }
+        joblib.dump(model_data, "models/churn_model.joblib")
+
+    def load_churn_model(self):
+        model = joblib.load("models/churn_model.joblib")["model"]
+        self.model = model
+
+    def model_status(self):
+        try:
+            data = joblib.load("models/churn_model.joblib")
+            return {
+                "status": "model was learned",
+                "trained_at": data["trained_at"],
+                "metrics": data["metrics"],
+            }
+        except FileNotFoundError:
+            return {"status": "model was not learned"}
