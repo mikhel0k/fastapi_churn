@@ -4,8 +4,8 @@ from schemas import DatasetRowChurn, FeatureVectorChurn
 from churn_worker import ChurnWorker
 
 churn_worker = ChurnWorker()
-
 app = FastAPI()
+
 
 @app.get("/")
 async def check():
@@ -34,3 +34,8 @@ async def info():
 @app.get("/dataset/split-info")
 async def churn():
     return churn_worker.split_info()
+
+
+@app.post("/model/train")
+async def train_churn_model(data_path: str = None):
+    return churn_worker.train_churn_model(data_path)
