@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import datetime, timezone
+from logging import getLogger
 from sys import path
 
 import joblib
@@ -17,19 +18,29 @@ from sklearn.metrics import accuracy_score, f1_score
 
 from schemas import DatasetRowChurn, FeatureVectorChurn
 
+logger = getLogger(__name__)
+
 
 class ChurnWorker:
     def __init__(self, data_path: str = "data/churn_dataset.csv"):
         try:
             self.load_churn_model()
+            logger.info("Loaded churn model")
         except FileNotFoundError:
+            logger.info("No trained churn model found")
             self.model = None
             self.model_type = None
             self.hyperparameters = None
         try:
+            logger.info("Loading churn dataset from %s", data_path)
             self.data = pd.read_csv(data_path)
+            logger.info("Loaded churn dataset from %s: %d rows", data_path, len(self.data))
         except pd.errors.EmptyDataError:
+            logger.error("Churn dataset is empty: %s", data_path)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
+        except FileNotFoundError:
+            logger.error("Churn dataset not found: %s", data_path)
+            raise
         self.X_train = None
         self.X_test = None
         self.Y_train = None
@@ -107,7 +118,9 @@ class ChurnWorker:
             self.split_info()
         else:
             try:
+                logger.info("Loading churn dataset from %s", data_path)
                 data = pd.read_csv(data_path)
+                logger.info("Loaded churn dataset from %s: %d rows", data_path, len(data))
             except FileNotFoundError:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File not found")
             except pd.errors.EmptyDataError:
@@ -116,17 +129,20 @@ class ChurnWorker:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             self.split_info(data)
         try:
+            logger.info("Starting churn model training: %s", config.model_type)
             if config.model_type == "logreg":
                 model = LogisticRegression(**config.hyperparameters)
             elif config.model_type == "random_forest":
                 model = RandomForestClassifier(**config.hyperparameters)
             else:
+                logger.error("Unknown model type: %s", config.model_type)
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model type")
         except TypeError as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Invalid hyperparameters: {exc}",
-                )
+            logger.error("Invalid hyperparameters: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid hyperparameters: {exc}",
+            )
         pipeline = Pipeline([
             ("preprocessor", self.preprocessor),
             ("model", model),
@@ -134,6 +150,7 @@ class ChurnWorker:
         try:
             pipeline.fit(self.X_train, self.Y_train)
         except (ValueError, TypeError) as exc:
+            logger.error("Churn model training failed: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Training error: {exc}",
@@ -149,6 +166,7 @@ class ChurnWorker:
             hyperparameters=config.hyperparameters,
             metrics = self.get_metrics(),
         )
+        logger.info("Churn model training completed: %s", config.model_type)
         return self.model
 
     def get_metrics(self):
@@ -189,6 +207,8 @@ class ChurnWorker:
             return {"status": "model was not learned"}
 
     def predict(self, vector: FeatureVectorChurn | list[FeatureVectorChurn]):
+        count = len(vector) if isinstance(vector, list) else 1
+        logger.info("Churn prediction requested for %d clients", count)
         if self.model is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Model not learned")
         if isinstance(vector, list):

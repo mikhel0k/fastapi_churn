@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import Body, FastAPI
 from fastapi.exceptions import RequestValidationError
 from starlette.requests import Request
@@ -7,11 +9,23 @@ from schemas import DatasetRowChurn, FeatureVectorChurn, PredictionResponseChurn
 from churn_worker import ChurnWorker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 churn_worker = ChurnWorker()
 app = FastAPI()
 
+@app.get("/health")
+async def health():
+    return {
+        "model_loaded": churn_worker.model is not None,
+        "dataset_loaded": churn_worker.data is not None,
+    }
+
 @app.exception_handler(StarletteHTTPException)
 async def handle_http_error(request: Request, exc: StarletteHTTPException):
+    logger.warning("Request %s %s failed: %s", request.method, request.url.path, exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -24,6 +38,7 @@ async def handle_http_error(request: Request, exc: StarletteHTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def handle_validation_error(request: Request, exc: RequestValidationError):
+    logger.warning("Request %s %s failed validation", request.method, request.url.path)
     errors = []
 
     for error in exc.errors():
