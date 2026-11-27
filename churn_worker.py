@@ -158,7 +158,7 @@ class ChurnWorker:
             "f1": f1_score(self.Y_test, y_pred, average="macro", pos_label=1),
         }
 
-    def save_churn_model(self, trained_at=datetime.now(timezone.utc).isoformat()):
+    def save_churn_model(self, trained_at):
         model_data = {
             "model": self.model,
             "trained_at": trained_at,
