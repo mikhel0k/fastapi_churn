@@ -1,0 +1,1 @@
+[{"timestamp": "2026-11-27T04:42:18.942696+00:00", "model_type": "logreg", "hyperparameters": {}, "metrics": {"accuracy": 0.79, "f1": 0.4637385086823289}}, {"timestamp": "2026-11-27T04:42:48.380235+00:00", "model_type": "random_forest", "hyperparameters": {}, "metrics": {"accuracy": 0.765, "f1": 0.5120431893687708}}]

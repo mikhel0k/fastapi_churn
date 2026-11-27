@@ -91,8 +91,8 @@ async def check():
                     }
                 }
             }
-        }
-    }, **error_responses
+        }, **error_responses
+    }
 )
 async def predict(
         data: FeatureVectorChurn | list[FeatureVectorChurn] = Body(
@@ -171,3 +171,7 @@ async def status():
 @app.get("/model/schema")
 async def info():
     return churn_worker.model_schema()
+
+@app.get("/model/metrics")
+async def get_metrics():
+    return churn_worker.read_json()

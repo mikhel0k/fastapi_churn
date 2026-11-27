@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime, timezone
 from sys import path
@@ -140,7 +141,14 @@ class ChurnWorker:
         self.model = pipeline
         self.model_type = config.model_type
         self.hyperparameters = config.hyperparameters
-        self.save_churn_model()
+        time = datetime.now(timezone.utc).isoformat()
+        self.save_churn_model(time)
+        self.save_metrics(
+            timestamp=time,
+            model_type=config.model_type,
+            hyperparameters=config.hyperparameters,
+            metrics = self.get_metrics(),
+        )
         return self.model
 
     def get_metrics(self):
@@ -150,10 +158,10 @@ class ChurnWorker:
             "f1": f1_score(self.Y_test, y_pred, average="macro", pos_label=1),
         }
 
-    def save_churn_model(self):
+    def save_churn_model(self, trained_at=datetime.now(timezone.utc).isoformat()):
         model_data = {
             "model": self.model,
-            "trained_at": datetime.now(timezone.utc).isoformat(),
+            "trained_at": trained_at,
             "metrics": self.get_metrics(),
             "model_type": self.model_type,
             "hyperparameters": self.hyperparameters,
@@ -206,4 +214,22 @@ class ChurnWorker:
         for name, field in FeatureVectorChurn.model_fields.items():
             answ[name] = field.annotation.__name__
         return answ
+
+    def read_json(self):
+        try:
+            with open("models/churn_model.json", "r") as file:
+                return json.load(file)
+        except FileNotFoundError:
+            return []
+
+    def save_metrics(self, timestamp, model_type, hyperparameters, metrics):
+        data = self.read_json()
+        data.append({
+            "timestamp": timestamp,
+            "model_type": model_type,
+            "hyperparameters": hyperparameters,
+            "metrics": metrics,
+        })
+        json.dump(data, open("models/churn_model.json", "w"))
+
 
