@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timezone
 from sys import path
 
@@ -10,7 +11,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import Normalizer, OneHotEncoder
 from sklearn.metrics import accuracy_score, f1_score
 
-from schemas import DatasetRowChurn
+from schemas import DatasetRowChurn, FeatureVectorChurn
 
 
 class ChurnWorker:
@@ -18,12 +19,27 @@ class ChurnWorker:
         try:
             self.load_churn_model()
         except FileNotFoundError:
-            self.model = LogisticRegression()
+            self.model = None
         self.data = pd.read_csv(data_path)
         self.X_train = None
         self.X_test = None
         self.Y_train = None
         self.Y_test = None
+
+        self.numeric_columns = [
+            "monthly_fee",
+            "usage_hours",
+            "support_requests",
+            "account_age_months",
+            "failed_payments",
+        ]
+
+        self.categorical_columns = [
+            "region",
+            "device_type",
+            "payment_method",
+            "autopay_enabled",
+        ]
 
     def preview(self, n, data: pd.DataFrame = None):
         if data is None:
@@ -44,20 +60,6 @@ class ChurnWorker:
     def prepare_data_for_training(self, data: pd.DataFrame = None):
         if data is None:
             data = self.data
-        numeric_columns = [
-            "monthly_fee",
-            "usage_hours",
-            "support_requests",
-            "account_age_months",
-            "failed_payments",
-        ]
-
-        categorical_columns = [
-            "region",
-            "device_type",
-            "payment_method",
-            "autopay_enabled",
-        ]
 
         X = data.drop(columns="churn")
         Y = data["churn"]
@@ -68,18 +70,18 @@ class ChurnWorker:
         numeric_imputer = SimpleImputer(strategy="median")
         normalizer = Normalizer(copy=False)
 
-        self.X_train[numeric_columns] = numeric_imputer.fit_transform(self.X_train[numeric_columns])
-        self.X_train[numeric_columns] = normalizer.fit_transform(self.X_train[numeric_columns])
-        self.X_test[numeric_columns] = numeric_imputer.transform(self.X_test[numeric_columns])
-        self.X_test[numeric_columns] = normalizer.transform(self.X_test[numeric_columns])
+        self.X_train[self.numeric_columns] = numeric_imputer.fit_transform(self.X_train[self.numeric_columns])
+        self.X_train[self.numeric_columns] = normalizer.fit_transform(self.X_train[self.numeric_columns])
+        self.X_test[self.numeric_columns] = numeric_imputer.transform(self.X_test[self.numeric_columns])
+        self.X_test[self.numeric_columns] = normalizer.transform(self.X_test[self.numeric_columns])
 
         categorical_imputer = SimpleImputer(strategy="most_frequent")
-        self.X_train[categorical_columns] = categorical_imputer.fit_transform(self.X_train[categorical_columns])
-        self.X_test[categorical_columns] = categorical_imputer.transform(self.X_test[categorical_columns])
+        self.X_train[self.categorical_columns] = categorical_imputer.fit_transform(self.X_train[self.categorical_columns])
+        self.X_test[self.categorical_columns] = categorical_imputer.transform(self.X_test[self.categorical_columns])
 
         encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-        train_encoded = encoder.fit_transform(self.X_train[categorical_columns])
-        test_encoded = encoder.transform(self.X_test[categorical_columns])
+        train_encoded = encoder.fit_transform(self.X_train[self.categorical_columns])
+        test_encoded = encoder.transform(self.X_test[self.categorical_columns])
 
         train_encoded = pd.DataFrame(
             train_encoded, columns=encoder.get_feature_names_out(), index=self.X_train.index
@@ -87,8 +89,9 @@ class ChurnWorker:
         test_encoded = pd.DataFrame(
             test_encoded, columns=encoder.get_feature_names_out(), index=self.X_test.index
         )
-        self.X_train = self.X_train[numeric_columns].join(train_encoded)
-        self.X_test = self.X_test[numeric_columns].join(test_encoded)
+        self.X_train = self.X_train[self.numeric_columns].join(train_encoded)
+        self.X_test = self.X_test[self.numeric_columns].join(test_encoded)
+        self.normalizer, self.categorical_imputer, self.encoder, self.numeric_imputer = normalizer, categorical_imputer, encoder, numeric_imputer
 
     def split_info(self, data: pd.DataFrame = None):
         if self.X_train is None and self.X_test is None and self.Y_train is None and self.Y_test is None:
@@ -107,6 +110,7 @@ class ChurnWorker:
             if len(data) == 0:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             self.split_info(data)
+        self.model = LogisticRegression()
         self.model.fit(self.X_train, self.Y_train)
         self.save_churn_model()
         return self.model
@@ -123,12 +127,21 @@ class ChurnWorker:
             "model": self.model,
             "trained_at": datetime.now(timezone.utc).isoformat(),
             "metrics": self.get_metrics(),
+            "numeric_imputer": self.numeric_imputer,
+            "normalizer": self.normalizer,
+            "categorical_imputer": self.categorical_imputer,
+            "encoder": self.encoder,
         }
+        os.makedirs("models", exist_ok=True)
         joblib.dump(model_data, "models/churn_model.joblib")
 
     def load_churn_model(self):
-        model = joblib.load("models/churn_model.joblib")["model"]
-        self.model = model
+        data = joblib.load("models/churn_model.joblib")
+        self.model = data["model"]
+        self.numeric_imputer = data["numeric_imputer"]
+        self.normalizer = data["normalizer"]
+        self.categorical_imputer = data["categorical_imputer"]
+        self.encoder = data["encoder"]
 
     def model_status(self):
         try:
@@ -140,3 +153,32 @@ class ChurnWorker:
             }
         except FileNotFoundError:
             return {"status": "model was not learned"}
+
+    def predict(self, vector: FeatureVectorChurn | list[FeatureVectorChurn]):
+        if self.model is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Model not learned")
+        if isinstance(vector, list):
+            answer = []
+            for i in vector:
+                answer.append(self._predict_churn(i))
+        else:
+            answer = (self._predict_churn(vector))
+        return answer
+
+    def _predict_churn(self, vector: FeatureVectorChurn):
+        X = pd.DataFrame([vector.model_dump()])
+        X[self.numeric_columns] = self.numeric_imputer.transform(X[self.numeric_columns])
+        X[self.numeric_columns] = self.normalizer.transform(X[self.numeric_columns])
+        X[self.categorical_columns] = self.categorical_imputer.transform(X[self.categorical_columns])
+        test_encoded = self.encoder.transform(X[self.categorical_columns])
+        test_encoded = pd.DataFrame(
+            test_encoded, columns=self.encoder.get_feature_names_out(), index=X.index
+        )
+        X = X[self.numeric_columns].join(test_encoded)
+        chances = self.model.predict_proba(X)
+        return {
+            "churn": int(self.model.predict(X)[0]),
+            "probability_stay": chances[0][0],
+            "probability_churn": chances[0][1],
+        }
+

@@ -24,3 +24,10 @@ class DatasetRowChurn(BaseModel):
     payment_method: str
     autopay_enabled: int
     churn: int
+
+
+class PredictionResponseChurn(BaseModel):
+    churn: int
+    probability_stay: float   # вероятность класса 0
+    probability_churn: float  # вероятность класса 1
+
