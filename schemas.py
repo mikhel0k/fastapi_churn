@@ -31,3 +31,7 @@ class PredictionResponseChurn(BaseModel):
     probability_stay: float   # вероятность класса 0
     probability_churn: float  # вероятность класса 1
 
+
+class TrainingConfigChurn(BaseModel):
+    model_type: str
+    hyperparameters: dict

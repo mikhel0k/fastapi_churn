@@ -1,6 +1,6 @@
 from fastapi import Body, FastAPI
 
-from schemas import DatasetRowChurn, FeatureVectorChurn, PredictionResponseChurn
+from schemas import DatasetRowChurn, FeatureVectorChurn, PredictionResponseChurn, TrainingConfigChurn
 from churn_worker import ChurnWorker
 
 churn_worker = ChurnWorker()
@@ -94,8 +94,8 @@ async def churn():
 
 
 @app.post("/model/train")
-async def train_churn_model(data_path: str = None):
-    churn_worker.train_churn_model(data_path)
+async def train_churn_model(config: TrainingConfigChurn, data_path: str = None):
+    churn_worker.train_churn_model(config, data_path)
     return churn_worker.get_metrics()
 
 @app.get("/model/status")

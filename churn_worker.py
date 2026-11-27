@@ -5,6 +5,7 @@ from sys import path
 import joblib
 import pandas as pd
 from fastapi import HTTPException, status
+from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
@@ -20,6 +21,8 @@ class ChurnWorker:
             self.load_churn_model()
         except FileNotFoundError:
             self.model = None
+            self.model_type = None
+            self.hyperparameters = None
         self.data = pd.read_csv(data_path)
         self.X_train = None
         self.X_test = None
@@ -98,7 +101,7 @@ class ChurnWorker:
             self.prepare_data_for_training(data)
         return (self.info(X.assign(churn=Y)) for X, Y in ((self.X_train, self.Y_train), (self.X_test, self.Y_test)))
 
-    def train_churn_model(self, data_path: str = None):
+    def train_churn_model(self, config, data_path: str = None):
         if data_path is None:
             data = self.data
             self.split_info()
@@ -110,8 +113,16 @@ class ChurnWorker:
             if len(data) == 0:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             self.split_info(data)
-        self.model = LogisticRegression()
-        self.model.fit(self.X_train, self.Y_train)
+        if config.model_type == "logreg":
+            model = LogisticRegression(**config.hyperparameters)
+        elif config.model_type == "random_forest":
+            model = RandomForestClassifier(**config.hyperparameters)
+        else:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model type")
+        model.fit(self.X_train, self.Y_train)
+        self.model = model
+        self.model_type = config.model_type
+        self.hyperparameters = config.hyperparameters
         self.save_churn_model()
         return self.model
 
@@ -131,6 +142,8 @@ class ChurnWorker:
             "normalizer": self.normalizer,
             "categorical_imputer": self.categorical_imputer,
             "encoder": self.encoder,
+            "model_type": self.model_type,
+            "hyperparameters": self.hyperparameters,
         }
         os.makedirs("models", exist_ok=True)
         joblib.dump(model_data, "models/churn_model.joblib")
@@ -142,6 +155,8 @@ class ChurnWorker:
         self.normalizer = data["normalizer"]
         self.categorical_imputer = data["categorical_imputer"]
         self.encoder = data["encoder"]
+        self.model_type = data["model_type"]
+        self.hyperparameters = data["hyperparameters"]
 
     def model_status(self):
         try:
@@ -150,6 +165,8 @@ class ChurnWorker:
                 "status": "model was learned",
                 "trained_at": data["trained_at"],
                 "metrics": data["metrics"],
+                "model_type": data["model_type"],
+                "hyperparameters": data["hyperparameters"],
             }
         except FileNotFoundError:
             return {"status": "model was not learned"}
