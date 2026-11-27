@@ -2,18 +2,17 @@ import json
 import os
 from datetime import datetime, timezone
 from logging import getLogger
-from sys import path
 
 import joblib
 import pandas as pd
 from fastapi import HTTPException, status
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import Normalizer, OneHotEncoder, StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.metrics import accuracy_score, f1_score
 
 from schemas import DatasetRowChurn, FeatureVectorChurn
@@ -37,10 +36,10 @@ class ChurnWorker:
             logger.info("Loaded churn dataset from %s: %d rows", data_path, len(self.data))
         except pd.errors.EmptyDataError:
             logger.error("Churn dataset is empty: %s", data_path)
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
+            self.data = None
         except FileNotFoundError:
             logger.error("Churn dataset not found: %s", data_path)
-            raise
+            self.data = None
         self.X_train = None
         self.X_test = None
         self.Y_train = None
@@ -64,11 +63,15 @@ class ChurnWorker:
     def preview(self, n, data: pd.DataFrame = None):
         if data is None:
             data = self.data
+        if data is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Dataset not loaded")
         return [DatasetRowChurn(**churn) for churn in (data.head(n).to_dict(orient="records"))]
 
     def info(self, data: pd.DataFrame = None):
         if data is None:
             data = self.data
+        if data is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Dataset not loaded")
         data_info = {
             "number_of_rows": len(data),
             "number_of_columns": len(data.columns.to_list()),
@@ -81,11 +84,23 @@ class ChurnWorker:
         if data is None:
             data = self.data
 
-        X = data.drop(columns="churn")
-        Y = data["churn"]
-        self.X_train, self.X_test, self.Y_train, self.Y_test = train_test_split(
-            X, Y, test_size=0.2, random_state=42, stratify=Y
-        )
+        prepared = self._prepare_data(data)
+        self.X_train, self.X_test, self.Y_train, self.Y_test, self.preprocessor = prepared
+
+    def _prepare_data(self, data):
+        if data is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Dataset not loaded")
+        if data.empty:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
+
+        try:
+            X = data.drop(columns="churn")
+            Y = data["churn"]
+            X_train, X_test, Y_train, Y_test = train_test_split(
+                X, Y, test_size=0.2, random_state=42, stratify=Y
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Dataset error: {exc}") from exc
 
         numeric_imputer = SimpleImputer(strategy="median")
         scaler = StandardScaler(copy=False)
@@ -101,10 +116,11 @@ class ChurnWorker:
             ("encoder", encoder),
         ])
 
-        self.preprocessor = ColumnTransformer([
+        preprocessor = ColumnTransformer([
             ("numeric", numeric_pipeline, self.numeric_columns),
             ("categorical", categorical_pipeline, self.categorical_columns),
         ])
+        return X_train, X_test, Y_train, Y_test, preprocessor
 
 
     def split_info(self, data: pd.DataFrame = None):
@@ -115,7 +131,6 @@ class ChurnWorker:
     def train_churn_model(self, config, data_path: str = None):
         if data_path is None:
             data = self.data
-            self.split_info()
         else:
             try:
                 logger.info("Loading churn dataset from %s", data_path)
@@ -127,7 +142,7 @@ class ChurnWorker:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             if len(data) == 0:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
-            self.split_info(data)
+        X_train, X_test, Y_train, Y_test, preprocessor = self._prepare_data(data)
         try:
             logger.info("Starting churn model training: %s", config.model_type)
             if config.model_type == "logreg":
@@ -144,27 +159,35 @@ class ChurnWorker:
                 detail=f"Invalid hyperparameters: {exc}",
             )
         pipeline = Pipeline([
-            ("preprocessor", self.preprocessor),
+            ("preprocessor", preprocessor),
             ("model", model),
         ])
         try:
-            pipeline.fit(self.X_train, self.Y_train)
+            pipeline.fit(X_train, Y_train)
+            predictions = pipeline.predict(X_test)
+            metrics = {
+                "accuracy": accuracy_score(Y_test, predictions),
+                "f1": f1_score(Y_test, predictions, average="macro"),
+            }
         except (ValueError, TypeError) as exc:
             logger.error("Churn model training failed: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Training error: {exc}",
             )
+        self.X_train, self.X_test = X_train, X_test
+        self.Y_train, self.Y_test = Y_train, Y_test
+        self.preprocessor = preprocessor
         self.model = pipeline
         self.model_type = config.model_type
         self.hyperparameters = config.hyperparameters
         time = datetime.now(timezone.utc).isoformat()
-        self.save_churn_model(time)
+        self.save_churn_model(time, metrics)
         self.save_metrics(
             timestamp=time,
             model_type=config.model_type,
             hyperparameters=config.hyperparameters,
-            metrics = self.get_metrics(),
+            metrics=metrics,
         )
         logger.info("Churn model training completed: %s", config.model_type)
         return self.model
@@ -176,11 +199,13 @@ class ChurnWorker:
             "f1": f1_score(self.Y_test, y_pred, average="macro", pos_label=1),
         }
 
-    def save_churn_model(self, trained_at):
+    def save_churn_model(self, trained_at, metrics=None):
+        if metrics is None:
+            metrics = self.get_metrics()
         model_data = {
             "model": self.model,
             "trained_at": trained_at,
-            "metrics": self.get_metrics(),
+            "metrics": metrics,
             "model_type": self.model_type,
             "hyperparameters": self.hyperparameters,
         }
@@ -221,8 +246,15 @@ class ChurnWorker:
 
     def _predict_churn(self, vector: FeatureVectorChurn):
         X = pd.DataFrame([vector.model_dump()])
-        churn = int(self.model.predict(X)[0])
-        chances = self.model.predict_proba(X)
+        try:
+            churn = int(self.model.predict(X)[0])
+            chances = self.model.predict_proba(X)
+        except (ValueError, TypeError) as exc:
+            logger.error("Churn prediction failed: %s", exc)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Prediction error: {exc}",
+            ) from exc
         return {
             "churn": churn,
             "probability_stay": chances[0][0],
@@ -250,6 +282,7 @@ class ChurnWorker:
             "hyperparameters": hyperparameters,
             "metrics": metrics,
         })
-        json.dump(data, open("models/churn_model.json", "w"))
+        with open("models/churn_model.json", "w") as file:
+            json.dump(data, file)
 
 
