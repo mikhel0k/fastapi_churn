@@ -5,11 +5,13 @@ from sys import path
 import joblib
 import pandas as pd
 from fastapi import HTTPException, status
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import Normalizer, OneHotEncoder
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import Normalizer, OneHotEncoder, StandardScaler
 from sklearn.metrics import accuracy_score, f1_score
 
 from schemas import DatasetRowChurn, FeatureVectorChurn
@@ -71,30 +73,24 @@ class ChurnWorker:
         )
 
         numeric_imputer = SimpleImputer(strategy="median")
-        normalizer = Normalizer(copy=False)
-
-        self.X_train[self.numeric_columns] = numeric_imputer.fit_transform(self.X_train[self.numeric_columns])
-        self.X_train[self.numeric_columns] = normalizer.fit_transform(self.X_train[self.numeric_columns])
-        self.X_test[self.numeric_columns] = numeric_imputer.transform(self.X_test[self.numeric_columns])
-        self.X_test[self.numeric_columns] = normalizer.transform(self.X_test[self.numeric_columns])
+        scaler = StandardScaler(copy=False)
+        numeric_pipeline = Pipeline([
+            ("imputer", numeric_imputer),
+            ("scaler", scaler),
+        ])
 
         categorical_imputer = SimpleImputer(strategy="most_frequent")
-        self.X_train[self.categorical_columns] = categorical_imputer.fit_transform(self.X_train[self.categorical_columns])
-        self.X_test[self.categorical_columns] = categorical_imputer.transform(self.X_test[self.categorical_columns])
-
         encoder = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-        train_encoded = encoder.fit_transform(self.X_train[self.categorical_columns])
-        test_encoded = encoder.transform(self.X_test[self.categorical_columns])
+        categorical_pipeline = Pipeline([
+            ("imputer", categorical_imputer),
+            ("encoder", encoder),
+        ])
 
-        train_encoded = pd.DataFrame(
-            train_encoded, columns=encoder.get_feature_names_out(), index=self.X_train.index
-        )
-        test_encoded = pd.DataFrame(
-            test_encoded, columns=encoder.get_feature_names_out(), index=self.X_test.index
-        )
-        self.X_train = self.X_train[self.numeric_columns].join(train_encoded)
-        self.X_test = self.X_test[self.numeric_columns].join(test_encoded)
-        self.normalizer, self.categorical_imputer, self.encoder, self.numeric_imputer = normalizer, categorical_imputer, encoder, numeric_imputer
+        self.preprocessor = ColumnTransformer([
+            ("numeric", numeric_pipeline, self.numeric_columns),
+            ("categorical", categorical_pipeline, self.categorical_columns),
+        ])
+
 
     def split_info(self, data: pd.DataFrame = None):
         if self.X_train is None and self.X_test is None and self.Y_train is None and self.Y_test is None:
@@ -119,8 +115,12 @@ class ChurnWorker:
             model = RandomForestClassifier(**config.hyperparameters)
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model type")
-        model.fit(self.X_train, self.Y_train)
-        self.model = model
+        pipeline = Pipeline([
+            ("preprocessor", self.preprocessor),
+            ("model", model),
+        ])
+        pipeline.fit(self.X_train, self.Y_train)
+        self.model = pipeline
         self.model_type = config.model_type
         self.hyperparameters = config.hyperparameters
         self.save_churn_model()
@@ -138,10 +138,6 @@ class ChurnWorker:
             "model": self.model,
             "trained_at": datetime.now(timezone.utc).isoformat(),
             "metrics": self.get_metrics(),
-            "numeric_imputer": self.numeric_imputer,
-            "normalizer": self.normalizer,
-            "categorical_imputer": self.categorical_imputer,
-            "encoder": self.encoder,
             "model_type": self.model_type,
             "hyperparameters": self.hyperparameters,
         }
@@ -151,10 +147,6 @@ class ChurnWorker:
     def load_churn_model(self):
         data = joblib.load("models/churn_model.joblib")
         self.model = data["model"]
-        self.numeric_imputer = data["numeric_imputer"]
-        self.normalizer = data["normalizer"]
-        self.categorical_imputer = data["categorical_imputer"]
-        self.encoder = data["encoder"]
         self.model_type = data["model_type"]
         self.hyperparameters = data["hyperparameters"]
 
@@ -184,18 +176,17 @@ class ChurnWorker:
 
     def _predict_churn(self, vector: FeatureVectorChurn):
         X = pd.DataFrame([vector.model_dump()])
-        X[self.numeric_columns] = self.numeric_imputer.transform(X[self.numeric_columns])
-        X[self.numeric_columns] = self.normalizer.transform(X[self.numeric_columns])
-        X[self.categorical_columns] = self.categorical_imputer.transform(X[self.categorical_columns])
-        test_encoded = self.encoder.transform(X[self.categorical_columns])
-        test_encoded = pd.DataFrame(
-            test_encoded, columns=self.encoder.get_feature_names_out(), index=X.index
-        )
-        X = X[self.numeric_columns].join(test_encoded)
+        churn = int(self.model.predict(X)[0])
         chances = self.model.predict_proba(X)
         return {
-            "churn": int(self.model.predict(X)[0]),
+            "churn": churn,
             "probability_stay": chances[0][0],
             "probability_churn": chances[0][1],
         }
+
+    def model_schema(self):
+        answ = {}
+        for name, field in FeatureVectorChurn.model_fields.items():
+            answ[name] = field.annotation.__name__
+        return answ
 

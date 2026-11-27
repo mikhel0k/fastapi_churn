@@ -101,3 +101,7 @@ async def train_churn_model(config: TrainingConfigChurn, data_path: str = None):
 @app.get("/model/status")
 async def status():
     return churn_worker.model_status()
+
+@app.get("/model/schema")
+async def info():
+    return churn_worker.model_schema()
