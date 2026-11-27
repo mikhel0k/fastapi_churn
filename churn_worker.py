@@ -25,7 +25,10 @@ class ChurnWorker:
             self.model = None
             self.model_type = None
             self.hyperparameters = None
-        self.data = pd.read_csv(data_path)
+        try:
+            self.data = pd.read_csv(data_path)
+        except pd.errors.EmptyDataError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
         self.X_train = None
         self.X_test = None
         self.Y_train = None
@@ -106,20 +109,34 @@ class ChurnWorker:
                 data = pd.read_csv(data_path)
             except FileNotFoundError:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File not found")
+            except pd.errors.EmptyDataError:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             if len(data) == 0:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Data is empty")
             self.split_info(data)
-        if config.model_type == "logreg":
-            model = LogisticRegression(**config.hyperparameters)
-        elif config.model_type == "random_forest":
-            model = RandomForestClassifier(**config.hyperparameters)
-        else:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model type")
+        try:
+            if config.model_type == "logreg":
+                model = LogisticRegression(**config.hyperparameters)
+            elif config.model_type == "random_forest":
+                model = RandomForestClassifier(**config.hyperparameters)
+            else:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid model type")
+        except TypeError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid hyperparameters: {exc}",
+                )
         pipeline = Pipeline([
             ("preprocessor", self.preprocessor),
             ("model", model),
         ])
-        pipeline.fit(self.X_train, self.Y_train)
+        try:
+            pipeline.fit(self.X_train, self.Y_train)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Training error: {exc}",
+            )
         self.model = pipeline
         self.model_type = config.model_type
         self.hyperparameters = config.hyperparameters

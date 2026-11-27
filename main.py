@@ -1,11 +1,77 @@
 from fastapi import Body, FastAPI
+from fastapi.exceptions import RequestValidationError
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from schemas import DatasetRowChurn, FeatureVectorChurn, PredictionResponseChurn, TrainingConfigChurn
 from churn_worker import ChurnWorker
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 churn_worker = ChurnWorker()
 app = FastAPI()
 
+@app.exception_handler(StarletteHTTPException)
+async def handle_http_error(request: Request, exc: StarletteHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "code": f"HTTP_{exc.status_code}",
+            "message": str(exc.detail),
+            "details": None,
+        },
+        headers=exc.headers,
+    )
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(request: Request, exc: RequestValidationError):
+    errors = []
+
+    for error in exc.errors():
+        errors.append({
+            "field": list(error["loc"]),
+            "message": error["msg"],
+        })
+
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "VALIDATION_ERROR",
+            "message": "Ошибка в данных запроса",
+            "details": errors,
+        },
+    )
+
+error_responses = {
+    400: {
+        "description": "Ошибка при обработке запроса",
+        "content": {
+            "application/json": {
+                "example": {
+                    "code": "HTTP_400",
+                    "message": "Model not learned",
+                    "details": None,
+                }
+            }
+        },
+    },
+    422: {
+        "description": "Ошибка в данных запроса",
+        "content": {
+            "application/json": {
+                "example": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "Ошибка в данных запроса",
+                    "details": [
+                        {
+                            "field": ["body", "region"],
+                            "message": "Field required",
+                        }
+                    ],
+                }
+            }
+        },
+    },
+}
 
 @app.get("/")
 async def check():
@@ -26,7 +92,7 @@ async def check():
                 }
             }
         }
-    },
+    }, **error_responses
 )
 async def predict(
         data: FeatureVectorChurn | list[FeatureVectorChurn] = Body(
@@ -93,7 +159,7 @@ async def churn():
     return churn_worker.split_info()
 
 
-@app.post("/model/train")
+@app.post("/model/train", responses=error_responses)
 async def train_churn_model(config: TrainingConfigChurn, data_path: str = None):
     churn_worker.train_churn_model(config, data_path)
     return churn_worker.get_metrics()

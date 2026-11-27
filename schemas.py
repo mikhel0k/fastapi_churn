@@ -1,7 +1,9 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class FeatureVectorChurn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     monthly_fee: float
     usage_hours: float
     support_requests: int
